@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import core  # noqa: E402
+import core
 
 # Design system
 PRIMARY = "#0F5C45"
@@ -61,11 +61,13 @@ header[data-testid="stHeader"] {background: transparent;}
 /* ---------- KPI cards ---------- */
 .kpi {background: #ffffff; border: 1px solid #E3EAE6; border-left: 5px solid var(--tone, #1B7F5C);
       border-radius: 14px; padding: 15px 18px; box-shadow: 0 2px 10px rgba(16,40,30,.05);
-      transition: transform .15s ease, box-shadow .15s ease; min-height: 104px; margin-bottom: 8px; box-sizing: border-box;}
+      transition: transform .15s ease, box-shadow .15s ease; margin-bottom: 8px; box-sizing: border-box;
+      height: 130px; overflow: hidden;}   /* fixed height: every card in a row is exactly the same size */
 .kpi:hover {transform: translateY(-2px); box-shadow: 0 10px 24px rgba(16,40,30,.11);}
 .kpi .label {font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; color: #5B6B63; font-weight: 600;}
 .kpi .value {font-size: 1.75rem; font-weight: 800; color: #14231C; line-height: 1.2; margin-top: 4px;}
-.kpi .sub {font-size: .82rem; color: #5B6B63; margin-top: 3px;}
+.kpi .sub {font-size: .82rem; color: #5B6B63; margin-top: 3px; line-height: 1.35;
+          display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;}
 
 /* ---------- feature cards ---------- */
 .card {background: #ffffff; border: 1px solid #E3EAE6; border-radius: 16px; padding: 20px 22px;
@@ -151,7 +153,7 @@ def section(title, subtitle=""):
 def kpi(label, value, sub="", icon="", tone=ACCENT):
     st.markdown(
         f'<div class="kpi" style="--tone:{tone}"><div class="label">{icon} {label}</div>'
-        f'<div class="value">{value}</div><div class="sub">{sub}</div></div>',
+        f'<div class="value">{value}</div><div class="sub" title="{sub}">{sub}</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -261,7 +263,7 @@ HELP_ENV = (
     "with the same scikit-learn version.\n\n"
     "**Fix (recommended):** in the terminal, activate the project's virtual environment and run "
     "`pip install ipykernel`, then `python -m ipykernel install --user --name cropyield`. "
-    "In Jupyter choose the kernel **cropyield**, re-run notebooks **05, 07 and 08**, and restart the dashboard.\n\n"
+    "In Jupyter choose the kernel **cropyield**, re-run notebooks **05 to 08**, and restart the dashboard.\n\n"
     "**Alternative:** install the scikit-learn version the notebooks used: `pip install scikit-learn==<that version>`."
 )
 
@@ -325,15 +327,18 @@ def page_overview():
                 x=alt.X("WAPE %:Q", title="WAPE %", scale=alt.Scale(zero=True)),
                 y=alt.Y("Model:N", sort=None, title=None),
                 color=alt.Color("Model:N", legend=None,
-                                scale=alt.Scale(domain=list(chart_df["Model"]), range=[GREY, ACCENT, MINT])),
+                                scale=alt.Scale(domain=list(chart_df["Model"]),
+                                                range=[GREY if m.startswith("Naive") else ACCENT if m.startswith("Final") else MINT
+                                                       for m in chart_df["Model"]])),
                 tooltip=["Model", alt.Tooltip("WAPE %:Q", format=".2f")],
             )
         )
-        show(chart, 190)
+        show(chart, 60 + 38 * len(chart_df))
     with right:
         section("Key message")
-        note("Last year's yield is already a strong forecast for this dataset. The model improves on it only "
-             "slightly, so the <b>ranges</b> and <b>risk scores</b> are the most useful outputs.")
+        note(f"Four models were trained and compared; <b>{bundle['model_name']}</b> had the lowest validation error "
+             "and is used for every prediction. Last year's yield is already a strong forecast for this dataset, so the "
+             "model improves on it only slightly. The <b>ranges</b> and <b>risk scores</b> are the most useful outputs.")
 
     section("What you can do here")
     a, b, c = st.columns(3)
@@ -523,8 +528,12 @@ def page_predict():
         st.markdown(
             f"- The model looks at this crop-state-season's earlier years (**{res['n_history']}** available), "
             "the area, rainfall, fertilizer and pesticide, and predicts the **change from last year's yield**.\n"
-            f"- Only part of that change is used (weight **{bundle['weight']:.2f}**), because the weight was chosen "
-            "on validation years and last year's yield is already a strong guess.\n"
+            f"- The prediction comes from the best of four trained models (**{bundle['model_name']}**). "
+            + (f"Only part of its predicted change is used (weight **{bundle['weight']:.2f}**), because the weight was chosen "
+               "on validation years and last year's yield is already a strong guess.\n"
+               if bundle["weight"] < 0.995 else
+               "Its predicted change is used in full (weight **1.00**): on the validation years, shrinking it did not help.\n")
+            +
             "- The 80% range comes from how wrong the model was in 2013-2015: about 8 in 10 real yields should land inside it.\n"
             "- The risk score compares the prediction with the low-yield threshold, using the same past errors."
         )
@@ -608,7 +617,8 @@ def page_risk():
 # Page: Model Performance
 def page_performance():
     hero("Model Performance", "How accurate the model is, and compared with what",
-         pills=[f"Tested on {test_years[0]}-{test_years[-1]}", "Compared with a naive baseline"])
+         pills=[f"Tested on {test_years[0]}-{test_years[-1]}", f"Best model: {bundle['model_name']}",
+                "Compared with a naive baseline"])
 
     tab1, tab2, tab3, tab4 = st.tabs(["Accuracy", "Predicted vs actual", "Drivers", "Ranges"])
 
@@ -626,8 +636,9 @@ def page_performance():
             shown[col] = shown[col].round(3 if col in ("R2", "MAE") else 2)
         st.dataframe(shown, hide_index=True)
         note("<b>How to read this:</b> the naive baseline simply repeats last year's yield. A model is only useful if it "
-             "beats it. Here the final model is close to the baseline: a small but consistent gain, mostly by avoiding "
-             "the biggest misses (lower RMSE).")
+             "beats it. The four trained models are shown on their own; the best one was chosen on <b>validation years</b>, "
+             f"not on these test years. The final model is <b>{bundle['model_name']}</b>. Here every model is close to the "
+             "baseline, so the gain is small.")
 
     with tab2:
         section("Predicted vs actual", "Both axes use a log scale. Points near the dashed line are accurate predictions.")
@@ -652,8 +663,9 @@ def page_performance():
         bar_chart(imp, "Factor", "Importance", "Importance (%)", height=360)
         top3 = bundle["importance"].head(3)
         text = ", ".join(f"{name} ({value * 100:.0f}%)" for name, value in top3.items())
-        st.caption(f"Largest factors: {text}. The model predicts the change from last year's yield, "
-                   "so these scores show what explains year-to-year changes.")
+        st.caption(f"Largest factors: {text}. Importance is how much the error grows when a factor is shuffled. "
+                   "The model predicts the change from last year's yield, so these scores show what explains "
+                   "year-to-year changes.")
 
     with tab4:
         section("Do the prediction ranges hold up?", "Share of real yields that fell inside the range on the test years")
@@ -680,9 +692,11 @@ def page_about():
         st.markdown(
             "1. **Features:** earlier yields of the same crop, state and season (last year, two years ago, averages, "
             "trend), area, rainfall, fertilizer, pesticide.\n"
-            "2. **Models:** six model types compared; the best two tuned with time-based cross-validation and averaged.\n"
-            "3. **Final prediction:** last year's yield adjusted by a fraction of the model's predicted change. "
-            "The fraction was chosen on validation years, not on the test years.\n"
+            "2. **Models:** four models (Random Forest, Gradient Boosting, XGBoost and SVM), each tuned with time-based "
+            f"cross-validation. The one with the lowest validation error (**{bundle['model_name']}**) is used for predictions.\n"
+            "3. **Final prediction:** last year's yield adjusted by the model's predicted change"
+            + (f", scaled by a weight of {bundle['weight']:.2f}" if bundle["weight"] < 0.995 else "")
+            + ". The weight was chosen on validation years, not on the test years.\n"
             "4. **Ranges:** built from the model's past errors (conformal prediction) and checked on the test years.\n"
             "5. **Risk:** chance that the yield falls below 80% of the crop-state-season's normal."
         )

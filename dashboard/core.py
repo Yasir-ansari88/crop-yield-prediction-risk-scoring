@@ -10,7 +10,10 @@ MODEL_DIR = ROOT / "models"
 
 REQUIRED_FILES = {
     "datasets/crop_yield_clean.csv": DATA_DIR / "crop_yield_clean.csv",
-    "models/ensemble_et_gb.joblib": MODEL_DIR / "ensemble_et_gb.joblib",
+    "models/best_model.joblib": MODEL_DIR / "best_model.joblib",
+    "models/model_info.joblib": MODEL_DIR / "model_info.joblib",
+    "models/model_scores.joblib": MODEL_DIR / "model_scores.joblib",
+    "models/feature_importance.joblib": MODEL_DIR / "feature_importance.joblib",
     "models/shrink_weight.joblib": MODEL_DIR / "shrink_weight.joblib",
     "models/feature_columns.joblib": MODEL_DIR / "feature_columns.joblib",
     "models/feature_artifacts.joblib": MODEL_DIR / "feature_artifacts.joblib",
@@ -58,6 +61,7 @@ def make_features(df, art, feature_cols):
     work["Trend"] = work["Prev_Yield"] - work["Prev2_Yield"]
     work["Years_Since_Prev"] = work["Crop_Year"] - group["Crop_Year"].shift(1)
     work["Prev_Area_Ratio"] = (work["Area"] / group["Area"].shift(1)).replace([np.inf, -np.inf], np.nan)
+    work["Prev_Area_Ratio"] = work["Prev_Area_Ratio"].clip(lower=0.1, upper=10)    # same limit as notebook 4
     work["N_History"] = group.cumcount()
     work["Rain_Anomaly"] = work["Annual_Rainfall"] - work["State"].map(art["state_rain_mean"])
     work["Rain_Anomaly"] = work["Rain_Anomaly"].fillna(0.0)
@@ -78,8 +82,8 @@ def make_features(df, art, feature_cols):
     return X.loc[df.index], anchor.loc[df.index]
 
 
-def predict_yield(ensemble, weight, X, anchor):
-    log_pred = weight * ensemble.predict(X) + np.log1p(np.asarray(anchor, dtype=float))
+def predict_yield(model, weight, X, anchor):
+    log_pred = weight * model.predict(X) + np.log1p(np.asarray(anchor, dtype=float))
     return np.expm1(log_pred)
 
 # Ranges and risk
@@ -127,7 +131,10 @@ def build_bundle():
     if missing:
         raise FileNotFoundError("Missing files: " + ", ".join(missing))
 
-    ensemble = joblib.load(REQUIRED_FILES["models/ensemble_et_gb.joblib"])
+    model = joblib.load(REQUIRED_FILES["models/best_model.joblib"])           # the best of the four models
+    model_info = joblib.load(REQUIRED_FILES["models/model_info.joblib"])      # saved by notebook 5
+    model_scores = joblib.load(REQUIRED_FILES["models/model_scores.joblib"])  # saved by notebook 6
+    importance = joblib.load(REQUIRED_FILES["models/feature_importance.joblib"]).sort_values(ascending=False)
     weight = float(joblib.load(REQUIRED_FILES["models/shrink_weight.joblib"]))
     feature_cols = joblib.load(REQUIRED_FILES["models/feature_columns.joblib"])
     art = joblib.load(REQUIRED_FILES["models/feature_artifacts.joblib"])
@@ -141,8 +148,8 @@ def build_bundle():
     df = df[df["Crop"] != "Coconut"].reset_index(drop=True)
 
     X, anchor = make_features(df, art, feature_cols)
-    pred_final = predict_yield(ensemble, weight, X, anchor)
-    pred_full = predict_yield(ensemble, 1.0, X, anchor)
+    pred_final = predict_yield(model, weight, X, anchor)
+    pred_full = predict_yield(model, 1.0, X, anchor)
 
     df = df.assign(Anchor=anchor.values, Predicted=pred_final, Predicted_unshrunk=pred_full)
     is_test = (df["Crop_Year"] > art["train_end"]).values
@@ -155,31 +162,10 @@ def build_bundle():
     test_df["Risk level"] = risk_level(test_df["Risk"].values, risk_settings["levels"])
     test_df["Low"] = (test_df["Yield"] < test_df["Threshold"]).astype(int)
 
-    # Feature importance of the Extra Trees inside the ensemble, grouped by original factor
-    et = ensemble.named_estimators_["et"]
-    importance = pd.Series(et.feature_importances_, index=feature_cols)
-
-    business_groups = {
-        "Yield history": HIST_COLS + ["N_History"],
-        "Rainfall": ["Annual_Rainfall", "Rain_Anomaly"],
-        "Fertilizer": ["Fertilizer", "Fertilizer_per_Area"],
-        "Pesticide": ["Pesticide", "Pesticide_per_Area"],
-        "Area": ["Area", "Log_Area"],
-        "Year": ["Crop_Year"],
-    }
-    column_to_group = {c: g for g, cols in business_groups.items() for c in cols}
-
-    def group_name(col):
-        for prefix in ("Crop_", "State_", "Season_"):
-            if col.startswith(prefix) and col != "Crop_Year":
-                return prefix.rstrip("_")
-        return column_to_group.get(col, col)
-
-    importance = importance.groupby(group_name).sum().sort_values(ascending=False)
-
     bundle = {
         "df": df, "is_test": is_test, "test_df": test_df,
-        "ensemble": ensemble, "weight": weight, "feature_cols": feature_cols,
+        "model": model, "model_name": model_info["best_name"], "model_scores": model_scores,
+        "weight": weight, "feature_cols": feature_cols,
         "art": art, "calibration": calibration, "errors": errors,
         "risk_settings": risk_settings, "importance": importance,
     }
@@ -191,11 +177,17 @@ def build_bundle():
 def performance_tables(bundle):
     df = bundle["df"][bundle["is_test"]]
     actual = df["Yield"].values
-    table = pd.DataFrame([
-        {"Model": "Naive (same as last year)", **evaluate(actual, df["Anchor"].values)},
-        {"Model": "Final model (shrunk)", **evaluate(actual, df["Predicted"].values)},
-        {"Model": "Model alone (no shrinkage)", **evaluate(actual, df["Predicted_unshrunk"].values)},
-    ])
+    name = bundle["model_name"]
+
+    rows = [{"Model": "Naive (same as last year)", **evaluate(actual, df["Anchor"].values)}]
+    # The four trained models, scored on the test years in notebook 6 (each model on its own)
+    scores = bundle["model_scores"]
+    for _, r in scores[~scores["Model"].str.startswith("Naive")].iterrows():
+        rows.append({"Model": r["Model"], **{c: r[c] for c in ["R2", "RMSE", "MAE", "WAPE %", "Median % error"]}})
+    rows.append({"Model": f"Final model ({name})", **evaluate(actual, df["Predicted"].values)})
+    if bundle["weight"] < 0.995:      # only shown when shrinkage really changes the predictions
+        rows.append({"Model": f"{name} alone (no shrinkage)", **evaluate(actual, df["Predicted_unshrunk"].values)})
+    table = pd.DataFrame(rows)
 
     coverage = {}
     for level in (80, 90):
@@ -232,7 +224,7 @@ def predict_one(bundle, crop, state, season, year, area, rainfall, fertilizer, p
     work = pd.concat([base, new_row], ignore_index=True)
 
     X, anchor = make_features(work, art, bundle["feature_cols"])
-    pred = float(predict_yield(bundle["ensemble"], bundle["weight"], X.iloc[[-1]], anchor.iloc[[-1]])[0])
+    pred = float(predict_yield(bundle["model"], bundle["weight"], X.iloc[[-1]], anchor.iloc[[-1]])[0])
     last_year_value = float(anchor.iloc[-1])
 
     result = {
