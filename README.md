@@ -16,6 +16,8 @@ A machine learning project that predicts crop yield from historical agricultural
 ```
 pip install -r requirements.txt
 jupyter notebook
+cd dashboard
+streamlit run app.py
 ```
-Run the notebooks in order (01 to 06) from the `notebook/` folder.
+Run the notebooks in order (01 to 08) from the `notebook/` folder.
 

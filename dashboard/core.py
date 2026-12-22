@@ -61,7 +61,7 @@ def make_features(df, art, feature_cols):
     work["Trend"] = work["Prev_Yield"] - work["Prev2_Yield"]
     work["Years_Since_Prev"] = work["Crop_Year"] - group["Crop_Year"].shift(1)
     work["Prev_Area_Ratio"] = (work["Area"] / group["Area"].shift(1)).replace([np.inf, -np.inf], np.nan)
-    work["Prev_Area_Ratio"] = work["Prev_Area_Ratio"].clip(lower=0.1, upper=10)    # same limit as notebook 4
+    work["Prev_Area_Ratio"] = work["Prev_Area_Ratio"].clip(lower=0.1, upper=10)
     work["N_History"] = group.cumcount()
     work["Rain_Anomaly"] = work["Annual_Rainfall"] - work["State"].map(art["state_rain_mean"])
     work["Rain_Anomaly"] = work["Rain_Anomaly"].fillna(0.0)
@@ -125,15 +125,14 @@ def evaluate(actual, pred):
     }
 
 
-# Everything the app needs, built once
 def build_bundle():
     missing = missing_files()
     if missing:
         raise FileNotFoundError("Missing files: " + ", ".join(missing))
 
-    model = joblib.load(REQUIRED_FILES["models/best_model.joblib"])           # the best of the four models
-    model_info = joblib.load(REQUIRED_FILES["models/model_info.joblib"])      # saved by notebook 5
-    model_scores = joblib.load(REQUIRED_FILES["models/model_scores.joblib"])  # saved by notebook 6
+    model = joblib.load(REQUIRED_FILES["models/best_model.joblib"])
+    model_info = joblib.load(REQUIRED_FILES["models/model_info.joblib"])
+    model_scores = joblib.load(REQUIRED_FILES["models/model_scores.joblib"])
     importance = joblib.load(REQUIRED_FILES["models/feature_importance.joblib"]).sort_values(ascending=False)
     weight = float(joblib.load(REQUIRED_FILES["models/shrink_weight.joblib"]))
     feature_cols = joblib.load(REQUIRED_FILES["models/feature_columns.joblib"])
@@ -180,12 +179,11 @@ def performance_tables(bundle):
     name = bundle["model_name"]
 
     rows = [{"Model": "Naive (same as last year)", **evaluate(actual, df["Anchor"].values)}]
-    # The four trained models, scored on the test years in notebook 6 (each model on its own)
     scores = bundle["model_scores"]
     for _, r in scores[~scores["Model"].str.startswith("Naive")].iterrows():
         rows.append({"Model": r["Model"], **{c: r[c] for c in ["R2", "RMSE", "MAE", "WAPE %", "Median % error"]}})
     rows.append({"Model": f"Final model ({name})", **evaluate(actual, df["Predicted"].values)})
-    if bundle["weight"] < 0.995:      # only shown when shrinkage really changes the predictions
+    if bundle["weight"] < 0.995:
         rows.append({"Model": f"{name} alone (no shrinkage)", **evaluate(actual, df["Predicted_unshrunk"].values)})
     table = pd.DataFrame(rows)
 

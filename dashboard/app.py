@@ -189,7 +189,6 @@ def fmt(x, digits=2):
 
 
 def style(chart, height=320):
-    """Consistent, clean look for every chart."""
     return (
         chart.properties(height=height)
         .configure_view(strokeWidth=0)
@@ -343,13 +342,13 @@ def page_overview():
     section("What you can do here")
     a, b, c = st.columns(3)
     with a:
-        feature_card("🔮", "Predict yield",
+        feature_card("", "Predict yield",
                      "Pick a crop, state, season and year to get an expected yield with an 80% and 90% range.")
     with b:
-        feature_card("⚠️", "Spot low-yield risk",
+        feature_card("", "Spot low-yield risk",
                      "A watch list of crop-state-seasons likely to fall below 80% of their normal yield.")
     with c:
-        feature_card("📊", "Explore patterns",
+        feature_card("", "Explore patterns",
                      "Trends, seasons and stability of every crop, plus how the model compares with a simple baseline.")
     footer()
 
